@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import errno
 import stat
+from datetime import datetime
 import time
 import socket
 import os
@@ -36,12 +37,15 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
 
         # Initialize with INBOX
         self._refresh_folder('INBOX')
+
+        # with open('cache_new.json', 'w') as f:
+        #     json.dump(self.folders, f)
+
         print('Ready')
 
-    def _make_maildir_filename(self, uid):
+    def _make_maildir_filename(self, uid, timestamp):
         """Generate maildir-compliant filename"""
-        timestamp = int(time.time()) # TODO: use message timestamp
-        return f"{timestamp}_1.{self.pid}.{self.hostname}.{uid}:2,"
+        return f"{int(timestamp)}_1.{self.pid}.{self.hostname}.{uid}:2,"
 
     def _select_folder(self, folder):
         if folder != self.selected_folder:
@@ -55,6 +59,8 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
         self.maildir_id_mapping[folder] = {}
 
         self._select_folder(folder)
+
+        print("Fetching UIDs from server...")
         uids = self.imap.search('ALL')
         print(uids)
         for uid in uids:
@@ -62,17 +68,15 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
                 self.folders[folder][str(uid)] = {}
             attrs = self.folders[folder][str(uid)]
             attrs['status'] = CUR
-            maildir_id = self._make_maildir_filename(uid)
-            attrs['maildir_id'] = maildir_id
-            self.maildir_id_mapping[folder][maildir_id] = str(uid)
-            if 'size' not in attrs:
-                attrs['size'] = 1000 # TODO placeholders
 
-        # fetch_data = self.imap.fetch('1:*', 'RFC822.SIZE')
-        # for uid, data in fetch_data.items():
-        #     attributes = {}
-        #     attributes['size'] = data[b'RFC822.SIZE']
-        #     self.folders[folder][str(uid)] = attributes
+        print("Fetching size and timestamp from server...")
+        fetch_data = self.imap.fetch('1:*', ['RFC822.SIZE', 'INTERNALDATE'])
+        for uid, data in fetch_data.items():
+            attrs = self.folders[folder][str(uid)]
+            attrs['size'] = data[b'RFC822.SIZE']
+            timestamp = attrs['timestamp'] = data[b'INTERNALDATE'].timestamp()
+            maildir_id = attrs['maildir_id'] = self._make_maildir_filename(uid, timestamp)
+            self.maildir_id_mapping[folder][maildir_id] = str(uid)
 
     # def _fetch_message_size(self, folder, uid):
     #     """Lazy fetch message size when accessed"""
@@ -142,8 +146,10 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
             if folder not in self.folders or uid not in self.folders[folder]:
                 raise FuseOSError(errno.ENOENT)
             # Size will be determined on read
+            attrs = self.folders[folder][uid]
+            st['st_ctime'] = attrs['timestamp']
             st['st_mode'] = stat.S_IFREG | 0o444
-            st['st_size'] = self.folders[folder][uid]['size']
+            st['st_size'] = attrs['size']
             # st['st_size'] = self._fetch_message_size(folder, uid)
             return st
 
