@@ -23,6 +23,7 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
 
         self.selected_folder = None
         self.folders = {} # folder -> uid -> attributes
+        self.header_cache = {} # folder -> uid -> message_data
         self.message_cache = {} # folder -> uid -> message_data
         self.maildir_id_mapping = {} # folder -> maidir_id -> uid
         self.fd = 0
@@ -55,6 +56,7 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
     def _refresh_folder(self, folder):
         """Fetch UIDs for a folder"""
 
+        self.header_cache[folder] = {}
         self.message_cache[folder] = {}
         self.maildir_id_mapping[folder] = {}
 
@@ -70,7 +72,7 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
             attrs['status'] = CUR
 
         REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[HEADER]', b'BODY[HEADER]')
-        print("Fetching size and timestamp from server...")
+        print("Fetching headers from server...")
         fetch_data = self.imap.fetch('1:*', ['RFC822.SIZE', 'INTERNALDATE', REQUEST_PART])
         for uid, data in fetch_data.items():
             attrs = self.folders[folder][str(uid)]
@@ -79,7 +81,7 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
             maildir_id = attrs['maildir_id'] = self._make_maildir_filename(uid, timestamp)
             self.maildir_id_mapping[folder][maildir_id] = str(uid)
 
-            self.message_cache[folder][uid] = data[RESPONSE_PART]
+            self.header_cache[folder][str(uid)] = data[RESPONSE_PART]
 
     # def _fetch_message_size(self, folder, uid):
     #     """Lazy fetch message size when accessed"""
@@ -89,17 +91,17 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
     #             self.folders[folder][uid]['size'] = data[b'RFC822.SIZE']
     #     return self.folders[folder][uid]['size']
 
-    def _fetch_message(self, folder, uid):
-        # REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[]', b'BODY[]')
-        REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[HEADER]', b'BODY[HEADER]')
+    def _fetch_message(self, folder, uid, size, offset):
+        REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[]', b'BODY[]')
         """Lazy fetch message body when accessed"""
-        if uid not in self.message_cache[folder]:
+        if uid not in self.header_cache[folder]:
+            print(f'{uid} not present in cache, fetching...')
             self._select_folder(folder)
             items = self.imap.fetch(uid, [REQUEST_PART]).items()
             for _, message_data in items:
                 print(message_data)
-                self.message_cache[folder][uid] = message_data[RESPONSE_PART]
-        return self.message_cache[folder].get(uid, b'')
+                self.header_cache[folder][uid] = message_data[RESPONSE_PART]
+        return self.header_cache[folder].get(uid, b'')
 
     def _parse_path(self, path):
         """Parse path into components: folder, subdir (cur|new|tmp), filename"""
@@ -189,11 +191,11 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
 
     def read(self, path, size, offset, fh):
         folder, subdir, uid = self._parse_path(path)
-        print(f'read() on {folder}, {subdir}, {uid}')
+        print(f'read({path}, {size}, {offset}, {fh}) on {folder}, {subdir}, {uid}')
         if not (folder and subdir and uid):
             raise FuseOSError(errno.ENOENT)
 
-        data = self._fetch_message(folder, uid)
+        data = self._fetch_message(folder, uid, size, offset)
         return data[offset:offset + size]
 
 
