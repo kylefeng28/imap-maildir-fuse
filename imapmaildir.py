@@ -2,6 +2,8 @@
 import errno
 import stat
 import time
+import socket
+import os
 from fuse import FUSE, FuseOSError, Operations, LoggingMixIn
 from imapclient import IMAPClient
 from collections import defaultdict
@@ -21,7 +23,10 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
         self.selected_folder = None
         self.folders = {} # folder -> uid -> attributes
         self.message_cache = {} # folder -> uid -> message_data
+        self.maildir_id_mapping = {} # folder -> maidir_id -> uid
         self.fd = 0
+        self.hostname = socket.gethostname()
+        self.pid = os.getpid()
 
         # Load from cache if exists
         import json
@@ -33,6 +38,11 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
         self._refresh_folder('INBOX')
         print('Ready')
 
+    def _make_maildir_filename(self, uid):
+        """Generate maildir-compliant filename"""
+        timestamp = int(time.time()) # TODO: use message timestamp
+        return f"{timestamp}_1.{self.pid}.{self.hostname}.{uid}:2,"
+
     def _select_folder(self, folder):
         if folder != self.selected_folder:
             self.imap.select_folder(folder, readonly=True)
@@ -40,14 +50,23 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
 
     def _refresh_folder(self, folder):
         """Fetch UIDs for a folder"""
+
+        self.message_cache[folder] = {}
+        self.maildir_id_mapping[folder] = {}
+
         self._select_folder(folder)
         uids = self.imap.search('ALL')
         print(uids)
         for uid in uids:
             if str(uid) not in self.folders[folder]:
                 self.folders[folder][str(uid)] = {}
-            self.folders[folder][str(uid)]['status'] = CUR
-        self.message_cache[folder] = {}
+            attrs = self.folders[folder][str(uid)]
+            attrs['status'] = CUR
+            maildir_id = self._make_maildir_filename(uid)
+            attrs['maildir_id'] = maildir_id
+            self.maildir_id_mapping[folder][maildir_id] = str(uid)
+            if 'size' not in attrs:
+                attrs['size'] = 1000 # TODO placeholders
 
         # fetch_data = self.imap.fetch('1:*', 'RFC822.SIZE')
         # for uid, data in fetch_data.items():
@@ -64,29 +83,39 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
     #     return self.folders[folder][uid]['size']
 
     def _fetch_message(self, folder, uid):
+        # REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[]', b'BODY[]')
+        REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[HEADER]', b'BODY[HEADER]')
         """Lazy fetch message body when accessed"""
         if uid not in self.message_cache[folder]:
             self._select_folder(folder)
-            items = self.imap.fetch(uid, ['BODY.PEEK[]']).items()
+            items = self.imap.fetch(uid, [REQUEST_PART]).items()
             for _, message_data in items:
                 print(message_data)
-                self.message_cache[folder][uid] = message_data[b'BODY[]']
+                self.message_cache[folder][uid] = message_data[RESPONSE_PART]
         return self.message_cache[folder].get(uid, b'')
 
     def _parse_path(self, path):
-        """Parse path into components: folder, subdir (cur|new|tmp), uid"""
+        """Parse path into components: folder, subdir (cur|new|tmp), filename"""
         parts = [p for p in path.split('/') if p]
         if not parts:
             return None, None, None
         folder = parts[0]
         subdir = parts[1] if len(parts) > 1 else None
-        uid = parts[2] if len(parts) > 2 else None
+        filename = parts[2] if len(parts) > 2 else None
+
+        # Extract UID from maildir filename if present
+        if folder in self.maildir_id_mapping and filename:
+            uid = self.maildir_id_mapping[folder].get(filename) or filename
+        else:
+            uid = None
+
         return folder, subdir, uid
 
     def getattr(self, path, fh=None):
         st = dict(st_nlink=1, st_ctime=time.time(), st_mtime=time.time(), st_atime=time.time())
 
         folder, subdir, uid = self._parse_path(path)
+        # print(f'getattr(): {folder}, {subdir}, {uid}')
 
         is_folder = False
         if path == '/':
@@ -135,11 +164,11 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
             for f in MAILDIR_CUR_NEW_TMP:
                 yield f
         elif folder and subdir:
-            # List messages as files
+            # List messages as files with maildir filenames
             if folder in self.folders:
                 for uid, attrs in self.folders[folder].items():
                     if attrs['status'] == subdir:
-                        yield uid
+                        yield attrs['maildir_id']
 
     def open(self, path, flags):
         folder, subdir, uid = self._parse_path(path)
