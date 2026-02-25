@@ -6,7 +6,10 @@ from fuse import FUSE, FuseOSError, Operations, LoggingMixIn
 from imapclient import IMAPClient
 from collections import defaultdict
 
-MAILDIR_CUR_NEW_TMP = ['cur', 'new', 'tmp']
+CUR = 'cur'
+NEW = 'new'
+TMP = 'tmp'
+MAILDIR_CUR_NEW_TMP = [CUR, NEW, TMP]
 
 class IMAPMaildirFS(LoggingMixIn, Operations):
     def __init__(self, host, port, user, password):
@@ -16,7 +19,7 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
         self.imap.login(user, password)
 
         self.selected_folder = None
-        self.folders = {} # folder -> uid -> headers
+        self.folders = {} # folder -> uid -> attributes
         self.message_cache = {} # folder -> uid -> message_data
         self.fd = 0
 
@@ -43,13 +46,14 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
         for uid in uids:
             if str(uid) not in self.folders[folder]:
                 self.folders[folder][str(uid)] = {}
+            self.folders[folder][str(uid)]['status'] = CUR
         self.message_cache[folder] = {}
 
         # fetch_data = self.imap.fetch('1:*', 'RFC822.SIZE')
         # for uid, data in fetch_data.items():
-        #     headers = {}
-        #     headers['size'] = data[b'RFC822.SIZE']
-        #     self.folders[folder][str(uid)] = headers
+        #     attributes = {}
+        #     attributes['size'] = data[b'RFC822.SIZE']
+        #     self.folders[folder][str(uid)] = attributes
 
     # def _fetch_message_size(self, folder, uid):
     #     """Lazy fetch message size when accessed"""
@@ -133,8 +137,9 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
         elif folder and subdir:
             # List messages as files
             if folder in self.folders:
-                for uid in self.folders[folder].keys():
-                    yield uid
+                for uid, attrs in self.folders[folder].items():
+                    if attrs['status'] == subdir:
+                        yield uid
 
     def open(self, path, flags):
         folder, subdir, uid = self._parse_path(path)
