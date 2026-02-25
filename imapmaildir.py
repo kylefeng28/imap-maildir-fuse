@@ -69,14 +69,17 @@ class IMAPMaildirFS(LoggingMixIn, Operations):
             attrs = self.folders[folder][str(uid)]
             attrs['status'] = CUR
 
+        REQUEST_PART, RESPONSE_PART = ('BODY.PEEK[HEADER]', b'BODY[HEADER]')
         print("Fetching size and timestamp from server...")
-        fetch_data = self.imap.fetch('1:*', ['RFC822.SIZE', 'INTERNALDATE'])
+        fetch_data = self.imap.fetch('1:*', ['RFC822.SIZE', 'INTERNALDATE', REQUEST_PART])
         for uid, data in fetch_data.items():
             attrs = self.folders[folder][str(uid)]
             attrs['size'] = data[b'RFC822.SIZE']
             timestamp = attrs['timestamp'] = data[b'INTERNALDATE'].timestamp()
             maildir_id = attrs['maildir_id'] = self._make_maildir_filename(uid, timestamp)
             self.maildir_id_mapping[folder][maildir_id] = str(uid)
+
+            self.message_cache[folder][uid] = data[RESPONSE_PART]
 
     # def _fetch_message_size(self, folder, uid):
     #     """Lazy fetch message size when accessed"""
